@@ -215,6 +215,16 @@ svg#links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
   <button type="button" class="primary" id="rcStart">確かめたので録音を始める</button> <button type="button" id="rcCancel">やめる</button>
   <p class="msg" id="rcMsg"></p>
 </div></div>
+<!-- アジェンダを直す -->
+<div id="agModal" class="modal" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="agTitle">
+  <h2 id="agTitle">アジェンダを直す</h2>
+  <p style="font-size:12px;color:var(--sub);margin:0 0 8px;line-height:1.6">AIは、この順番で話題の帯を分けます。直したあとに録音した分から使われます。名前を変えると、ボードの帯の見出しとAIの付箋の話題も変わります。消した話題の帯は、付箋があればボードに残ります（付箋がなければ見出しも消えます）。</p>
+  <div id="agRows"></div>
+  <button type="button" id="agAdd">＋ 話題を足す</button>
+  <div style="margin-top:12px"><button type="button" class="primary" id="agSave">保存</button> <button type="button" id="agCancel">やめる</button></div>
+  <p class="msg" id="agMsg"></p>
+</div></div>
+
 <!-- 書き出し（PDF・画像） -->
 <div id="exModal" class="modal" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="exTitle">
   <h2 id="exTitle">ボードを書き出す</h2>
@@ -293,7 +303,7 @@ svg#links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
 <!-- ボード -->
 <div id="boardView" class="view" hidden>
   <div class="top">
-    <div class="grp"><button type="button" id="backBtn">← 一覧</button><input type="text" id="title" aria-label="ボードの名前" maxlength="60"></div>
+    <div class="grp"><button type="button" id="backBtn">← 一覧</button><input type="text" id="title" aria-label="ボードの名前" maxlength="60"><button type="button" id="agendaBtn" class="roHide">アジェンダ</button></div>
     <div class="grp editonly"><button type="button" id="recBtn">● 録音を始める</button><span id="recInfo"></span></div>
     <div class="grp editonly"><button type="button" id="addSticky">＋付箋</button><button type="button" id="addText">＋テキスト</button><button type="button" id="arrowBtn">→ 矢印</button>
       <button type="button" class="sw" data-color="yellow" style="background:var(--yellow)" aria-label="黄色"></button><button type="button" class="sw" data-color="pink" style="background:var(--pink)" aria-label="ピンク"></button><button type="button" class="sw" data-color="blue" style="background:var(--blue)" aria-label="青"></button></div>
@@ -489,6 +499,7 @@ const cnum=o=>parseInt(String(o.id).replace(/\D/g,''),10)||0;
 function relayout(st){st=st||S;if(!st||!st.bands)return;let y=Y0;const os=Object.values(st.objs),free=freeObjs(st);
   st.bands.forEach((b,i)=>{
     const h=st.objs['band'+i];
+    if(!h&&!os.some(o=>o.ai&&o.band===b.name)){b._y=y;return;}   // 見出しを消して付箋もない帯は、場所をとらない
     if(h&&!h.moved){let g=0;while(hitsFree(free,0,y)&&g++<30)y+=CH/2;h.x=0;h.y=y;}   // 見出しの場所に手で置いた付箋があれば、帯ごと下へ
     b._y=y;const used=new Set(['0,0']);let maxR=0;
     // 決めた場所（c,r）に、手で置いた付箋があれば、同じ列の下（あふれたら右の列）の空いているところへずらして見せる
@@ -663,7 +674,7 @@ $('copyShare').onclick=async()=>{try{await navigator.clipboard.writeText($('shar
 
 // ---------- 振り返り：操作の記録から、その時点のボードを組み立て直す ----------
 let RP=null;   // {evs, T, live, timer}
-const LABEL={ai_place:'AIが付箋を置いた',band_add:'新しい話題の帯',adopt:'AIの付箋を採用',reject:'AIの付箋を却下',restore:'却下した付箋を戻した',add:'付箋を足した',
+const LABEL={agenda:'アジェンダを直した',ai_place:'AIが付箋を置いた',band_add:'新しい話題の帯',adopt:'AIの付箋を採用',reject:'AIの付箋を却下',restore:'却下した付箋を戻した',add:'付箋を足した',
   edit:'文字を書き換えた',move:'付箋を動かした',color:'色を変えた',delete:'付箋を消した',link:'矢印をつないだ',title:'ボードの名前を変えた',rec_start:'録音を始めた',rec_stop:'録音を止めた'};
 function buildAt(T){const st={objs:{},links:[],tray:[],bands:[]};let last=null;
   for(const e of RP.evs){if(e.ms>T)break;const a=e.after||{},id=e.obj;
@@ -672,6 +683,8 @@ function buildAt(T){const st={objs:{},links:[],tray:[],bands:[]};let last=null;
     else if(['adopt','edit','move','color'].includes(e.type)){if(st.objs[id])Object.assign(st.objs[id],a);}
     else if(e.type==='reject'||e.type==='delete'){if(st.objs[id]){if(e.type==='reject')st.tray.push(st.objs[id]);delete st.objs[id];}}
     else if(e.type==='link')st.links.push({from:a.from,to:a.to});
+    else if(e.type==='agenda'&&a.renames){Object.entries(a.renames).forEach(([o,n])=>{st.bands.forEach(b=>{if(b.name===o)b.name=n;});
+      Object.values(st.objs).forEach(x=>{if(x.band===o){x.band=n;if(x.header)x.text=n;}});});}
     if(e.type!=='ai_card')last=e;}
   return {st,last};}
 const clock=ms=>{const d=new Date(ms);return d.toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'})+' '+d.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'});};
@@ -799,6 +812,35 @@ $('rcCancel').addEventListener('click',stopMicTest);
 $('recBtn').onclick=()=>RP?null:(rec.on?stopRec():openRecModal());
 window.addEventListener('beforeunload',e=>{if(rec.on||dirty.size||gone.size){flush();e.preventDefault();e.returnValue='';}});
 
+// ---------- アジェンダを直す ----------
+let agRows=[];
+function drawAg(){const box=$('agRows');box.innerHTML='';
+  agRows.forEach((r,i)=>{const d=document.createElement('div');d.style.cssText='display:flex;gap:4px;align-items:center;margin-bottom:6px';
+    const n=document.createElement('span');n.textContent=(i+1)+'.';n.style.cssText='width:22px;font-size:12px;color:var(--sub)';
+    const inp=document.createElement('input');inp.type='text';inp.maxLength=60;inp.value=r.name;inp.oninput=()=>{r.name=inp.value;};inp.setAttribute('aria-label',(i+1)+'番目の話題');
+    const up=document.createElement('button');up.type='button';up.textContent='↑';up.disabled=i===0;up.onclick=()=>{[agRows[i-1],agRows[i]]=[agRows[i],agRows[i-1]];drawAg();};
+    const dn=document.createElement('button');dn.type='button';dn.textContent='↓';dn.disabled=i===agRows.length-1;dn.onclick=()=>{[agRows[i+1],agRows[i]]=[agRows[i],agRows[i+1]];drawAg();};
+    const del=document.createElement('button');del.type='button';del.textContent='×';del.title='この話題を消す';del.onclick=()=>{agRows.splice(i,1);drawAg();};
+    d.append(n,inp,up,dn,del);box.appendChild(d);});
+  if(!agRows.length)box.innerHTML='<p style="font-size:12px;color:var(--sub)">アジェンダはまだありません。なくても、AIが話題の変わり目を自分で見つけて分けます。</p>';}
+$('agendaBtn').onclick=()=>{agRows=(B.agenda||[]).map(n=>({orig:n,name:n}));drawAg();$('agMsg').textContent='';$('agModal').hidden=false;};
+$('agAdd').onclick=()=>{agRows.push({orig:null,name:''});drawAg();const ins=$('agRows').querySelectorAll('input');if(ins.length)ins[ins.length-1].focus();};
+$('agCancel').onclick=()=>$('agModal').hidden=true;
+$('agSave').onclick=async()=>{const rows=agRows.map(r=>({orig:r.orig,name:r.name.trim()})).filter(r=>r.name);
+  const names=rows.map(r=>r.name);if(new Set(names).size!==names.length){$('agMsg').textContent='同じ名前の話題が2つあります';return;}
+  const renames={};rows.forEach(r=>{if(r.orig&&r.orig!==r.name)renames[r.orig]=r.name;});
+  $('agSave').disabled=true;const j=await api('/boards/'+B.id+'/agenda',{method:'POST',body:{agenda:names,renames}});$('agSave').disabled=false;
+  if(!j.ok){$('agMsg').textContent=j.error||'保存できませんでした';return;}
+  const before=B.agenda.slice();B.agenda=j.agenda;
+  // ボードの帯：名前を変えたものは見出しとAIの付箋の話題を変える。新しい話題は帯を足す
+  Object.entries(renames).forEach(([o,n])=>{S.bands.forEach((b,i)=>{if(b.name===o){b.name=n;const h=S.objs['band'+i];if(h){h.text=n;h.band=n;touch(h.id);}}});
+    Object.values(S.objs).forEach(x=>{if(x.ai&&x.band===o){x.band=n;touch(x.id);}});});
+  // 消した話題：付箋がなければ、帯の見出しも消す（付箋があれば帯は残す）
+  before.filter(o=>!names.includes(o)&&!renames[o]).forEach(o=>{S.bands.forEach((b,i)=>{const h=S.objs['band'+i];
+    if(b.name===o&&h&&!Object.values(S.objs).some(x=>x.ai&&x.band===o)){const bs=snap(h);drop(h.id);logEv('delete',h.id,bs,null);}});});
+  names.forEach(n=>bandOf(n));
+  logEv('agenda','',{agenda:before},{agenda:names,renames});render();save();$('agModal').hidden=true;status('アジェンダを直しました。ここから録音した分は、新しいアジェンダで話題を分けます');};
+
 // ---------- 書き出し：ボードを絵に描き直して PNG／PDF にする（日本語がそのまま出るように、文字も絵として描く） ----------
 const STICKY_BG={yellow:'#fff3a8',pink:'#f7d3ec',blue:'#cfe6ff'};
 function wrapText(ctx,text,maxW){const out=[];let line='';for(const ch of String(text||'')){if(ch==='\n'){out.push(line);line='';continue;}
@@ -886,7 +928,7 @@ $('fbSend').onclick=async()=>{const body={stars:FB.stars,stars_ai:FB.stars_ai,go
   $('fbSend').disabled=true;const j=await api('/feedback',{method:'POST',body});
   if(!j.ok){$('fbSend').disabled=false;$('fbMsg').textContent=j.error||'送れませんでした';return;}
   $('fbMsg').style.color='var(--ink)';$('fbMsg').textContent='送りました。ありがとう！';if(B&&!$('boardView').hidden)B.fbSent=true;setTimeout(()=>closeFb(true),1200);};
-document.addEventListener('keydown',ev=>{if(ev.key==='Escape'){if(!$('svModal').hidden)closeSurvey();if(!$('exModal').hidden)$('exModal').hidden=true;if(!$('fbModal').hidden){if(fbThen&&B)store.set('fbSkip:'+B.id,'1');closeFb(false);}if(!$('recModal').hidden)$('recModal').hidden=true;}});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'){if(!$('agModal').hidden)$('agModal').hidden=true;if(!$('svModal').hidden)closeSurvey();if(!$('exModal').hidden)$('exModal').hidden=true;if(!$('fbModal').hidden){if(fbThen&&B)store.set('fbSkip:'+B.id,'1');closeFb(false);}if(!$('recModal').hidden)$('recModal').hidden=true;}});
 
 // ---------- 画面の切り替え ----------
 async function route(){

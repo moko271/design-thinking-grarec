@@ -561,6 +561,30 @@ def admin_feedback():
                                        "stars": r["stars"], "stars_ai": r["stars_ai"], "good": r["good"], "bad": r["bad"]} for r in rows])
 
 
+@bp.route("/board/api/boards/<bid>/agenda", methods=["POST"])
+@login_required
+def set_agenda(uid, bid):
+    """ボードを作ったあとでアジェンダを直す。名前を変えた話題（renames：前の名前→新しい名前）は、AIの付箋の話題名も直す。
+    これからの1分ごとの付箋づくりは、新しいアジェンダで話題を分ける"""
+    d = request.get_json(silent=True) or {}
+    agenda = [str(x).strip()[:60] for x in (d.get("agenda") or []) if str(x).strip()][:12]
+    renames = {str(k)[:60]: str(v).strip()[:60] for k, v in (d.get("renames") or {}).items() if str(v).strip()}
+    with _lock("chunk:" + bid):
+        with _db() as c:
+            b, _ = _can(c, bid, uid)
+            if not b:
+                return jsonify(ok=False, error="ボードが見つかりません"), 404
+            ai = json.loads(b["ai"] or "{}") or {"cards": [], "topic": None}
+            for x in ai.get("cards", []):
+                if x.get("band") in renames:
+                    x["band"] = renames[x["band"]]
+            if ai.get("topic") in renames:
+                ai["topic"] = renames[ai["topic"]]
+            c.execute("UPDATE boards SET agenda=?, ai=?, updated=? WHERE id=?",
+                      (json.dumps(agenda, ensure_ascii=False), json.dumps(ai, ensure_ascii=False), _now(), bid))
+    return jsonify(ok=True, agenda=agenda)
+
+
 @bp.route("/board/api/boards/<bid>/recordings")
 @login_required
 def recordings(uid, bid):
@@ -695,7 +719,7 @@ def record_consent(uid, bid):
 
 
 EVENT_TYPES = {"ai_card", "ai_place", "band_add", "adopt", "reject", "restore", "add", "edit", "move", "color",
-               "delete", "link", "title", "rec_start", "rec_stop"}
+               "delete", "link", "title", "rec_start", "rec_stop", "agenda"}
 
 
 def _small(v):
