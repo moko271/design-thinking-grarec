@@ -90,6 +90,11 @@ svg#links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
 #talk p{margin:0 0 6px}
 #talk .tm{color:var(--sub);margin-right:4px;font-variant-numeric:tabular-nums}
 #talk p.now{background:var(--note);border-left:3px solid var(--accent);padding-left:6px;margin-left:-9px}
+/* 声の大きさ・録音の記録 */
+.meter{display:inline-block;width:70px;height:8px;border-radius:4px;background:var(--line);overflow:hidden;vertical-align:middle;margin-left:6px}
+.meter i{display:block;height:100%;width:0;background:#16a34a;transition:width .12s}
+#recList div{display:flex;gap:6px;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px dotted var(--line);font-size:12px}
+#recList button{padding:1px 6px;font-size:11px}
 #talk p.src{background:rgba(47,111,222,.10);border-left:3px solid var(--ai);padding-left:6px;margin-left:-9px}
 #boardView.replaying #talk p{cursor:pointer}
 #rpSay{font-size:13px;flex-basis:100%;line-height:1.6}
@@ -196,6 +201,8 @@ svg#links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
     <label class="chk"><input type="radio" name="rcSrc" value="online"> マイク＋Zoomなどオンラインの相手の声（イヤホンのままでOK。次に出る画面で Zoom のウィンドウか画面全体を選び、「音声も共有」をオンにしてください）</label></div>
   <label class="chk"><input type="checkbox" id="rcAudio"> 音声も保存してよいと全員が言った（ひとりでもいやな人がいたらチェックしない。サーバーには最長1週間置き、研究者が取り出して保管します）</label>
   <div class="field" style="max-width:180px"><label for="rcN">参加している人数（自分も入れて）</label><input type="text" inputmode="numeric" id="rcN" maxlength="2"></div>
+  <div class="field" style="max-width:280px"><label for="rcLen">録音する時間（過ぎたら自動で止まります）</label><select id="rcLen"><option value="30">30分</option><option value="60" selected>60分</option><option value="90">90分</option><option value="120">120分</option><option value="0">決めない（10分だれも話さなければ止まる）</option></select></div>
+  <div style="margin:4px 0 12px;font-size:13px"><button type="button" id="micTest">マイクを試す</button> <span class="meter"><i id="micTestBar"></i></span> <span id="micTestMsg" style="color:var(--sub);font-size:12px">話しかけて、緑のバーが動けばOK</span></div>
   <button type="button" class="primary" id="rcStart">確かめたので録音を始める</button> <button type="button" id="rcCancel">やめる</button>
   <p class="msg" id="rcMsg"></p>
 </div></div>
@@ -311,6 +318,7 @@ svg#links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
     <div class="side">
       <section><div id="status"></div></section>
       <section id="researchRow"></section>
+      <section><details id="recBox"><summary style="font-size:13px;font-weight:700;cursor:pointer">録音の記録（まちがえて録った分を取り消す）</summary><div id="recList" style="margin-top:6px"></div></details></section>
       <section id="srcSec" hidden><h3>この付箋のもとになった会話 <span id="srcTime" style="font-weight:400;color:var(--sub)"></span></h3><div id="srcBody"></div></section>
       <section id="talkSec"><div id="talkRow"><button type="button" id="talkBtn" aria-expanded="false" aria-controls="talk">会話（文字起こし）を開く</button><button type="button" id="wideBtn" hidden>広げる</button></div><div id="talk" hidden></div></section>
       <section><h3>却下した付箋 <span id="trayN"></span></h3><div id="tray"></div></section>
@@ -419,7 +427,8 @@ function renderResearch(){const r=$('researchRow');r.innerHTML='';if(RO){r.textC
     l.append(c,document.createTextNode('このボードを研究データとして使う'));r.appendChild(l);
     const n=document.createElement('div');n.style.color='var(--sub)';n.textContent=B.research?'参加者から取り消したいと言われたら、外すかボードを消してください（外すと保存した音声も消えます）':'研究には使いません（録音と付箋づくりはこのまま使えます。音声は保存しません）';r.appendChild(n);}
   else r.textContent='研究データとして使う：'+(B.research?'はい':'いいえ')+'（変えられるのはボードの持ち主）';}
-function leaveBoard(){if(RP){clearInterval(RP.timer);RP=null;$('boardView').classList.remove('replaying');$('replayBar').hidden=true;$('replayBtn').classList.remove('on');}clearInterval(pollTimer);pollTimer=null;B=null;S=null;}
+function resetRecBox(){const rb=document.getElementById('recBox');if(rb)rb.open=false;}
+function leaveBoard(){resetRecBox();if(RP){clearInterval(RP.timer);RP=null;$('boardView').classList.remove('replaying');$('replayBar').hidden=true;$('replayBtn').classList.remove('on');}clearInterval(pollTimer);pollTimer=null;B=null;S=null;}
 async function poll(){
   if(!B||RP||saving||dirty.size||gone.size||evq.length||editing||drag||document.hidden)return;
   const j=await api('/boards/'+B.id+'?v='+B.ver);if(!j.ok||j.same||!B||j.id!==B.id)return;
@@ -681,6 +690,15 @@ async function startRec(){
   try{rec.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});}
   catch(e){status('マイクを使う許可がありません。アドレスバーの鍵マークからマイクを「許可」にして、もう一度押してください',true);return;}
   rec.on=true;rec.started=Date.now();rec.base=B.rec||0;B.recorded=true;rec.mime=mime;segment();logEv('rec_start','',null,{consent_id:rec.consentId});
+  rec.autoNote='';rec.lv=levelOf(rec.stream);rec.lv2=rec.remote?levelOf(rec.remote):null;rec.lastVoice=Date.now();rec.warned=false;
+  rec.meter=setInterval(()=>{const v=Math.max(rec.lv?rec.lv.get():0,rec.lv2?rec.lv2.get():0);rec.lastW=Math.min(100,v*400);const bar=document.getElementById('recBar');if(bar)bar.style.width=rec.lastW+'%';
+    if(v>0.02)rec.lastVoice=Date.now();const quiet=(Date.now()-rec.lastVoice)/1000;
+    if(quiet>20&&!rec.quietShown){rec.quietShown=true;status('20秒ほど声が入っていません。マイクが遠いか、ミュートになっていないか確かめてね',true);}
+    if(quiet<=20&&rec.quietShown){rec.quietShown=false;status('録音中。声は入っています');}
+    if(quiet>600){rec.autoNote='10分だれも話していなかったので、録音を自動で止めました';stopRec();status(rec.autoNote);return;}
+    if(rec.limitMin){const left=rec.limitMin*60-(Date.now()-rec.started)/1000;
+      if(left<=60&&!rec.warned){rec.warned=true;status('あと1分で録音が自動で止まります（決めた時間に近づいたため）');}
+      if(left<=0){rec.autoNote=`決めた時間（${rec.limitMin}分）になったので、録音を自動で止めました`;stopRec();status(rec.autoNote);}}},150);
   try{if(navigator.wakeLock)rec.wake=await navigator.wakeLock.request('screen');}catch(e){}
   $('recBtn').textContent='■ 録音を止める';$('recBtn').classList.add('recording');rec.clock=setInterval(recInfo,1000);recInfo();
   document.querySelectorAll('.askfb').forEach(x=>x.remove());status('録音中。1分ごとにAIが付箋を書きます'+(rec.remote?'（マイク＝こちら／画面の音＝相手）':'')+(rec.audio?'（音声も研究用に保存しています）':'（音声は保存しません）'));
@@ -697,14 +715,33 @@ function segment(){if(!rec.on)return;const t=Date.now();
     rec.pending++;recInfo();rec.queue=rec.queue.then(()=>upload(blob,dur,t,blob2)).finally(()=>{rec.pending--;recInfo();});});
   rec.segTimer=setTimeout(()=>{[a.mr,r2&&r2.mr].forEach(m=>{if(m&&m.state!=='inactive')m.stop();});segment();},SEG_MS);}
 function stopRec(silent){if(!rec.on)return;logEv('rec_stop','',null,{sec:Math.round((Date.now()-rec.started)/1000)});rec.on=false;clearTimeout(rec.segTimer);clearInterval(rec.clock);
+  clearInterval(rec.meter);[rec.lv,rec.lv2].forEach(l=>l&&l.close());rec.lv=rec.lv2=null;const stoppedCid=rec.consentId;
   [rec.mr,rec.mr2].forEach(m=>{try{if(m&&m.state!=='inactive')m.stop();}catch(e){}});
   setTimeout(()=>{[rec.stream,rec.remote].forEach(s=>{if(s)s.getTracks().forEach(t=>t.stop());});rec.stream=null;rec.remote=null;},300);
   try{rec.wake&&rec.wake.release();}catch(e){}rec.wake=null;
-  $('recBtn').textContent='● 録音を始める';$('recBtn').classList.remove('recording');recInfo();if(!silent){status('録音を止めました。最後の1分ぶんの付箋を作っています…');askFb();}}
+  $('recBtn').textContent='● 録音を始める';$('recBtn').classList.remove('recording');recInfo();if(!silent){status('録音を止めました。最後の1分ぶんの付箋を作っています…');askFb();askDiscard(stoppedCid);}}
+// ---- まちがえて録った分を取り消す ----
+function askDiscard(cid){if(!cid)return;const st=document.getElementById('status').parentElement;st.querySelectorAll('.askdel').forEach(x=>x.remove());
+  const b=document.createElement('button');b.type='button';b.className='askdel askfb';b.textContent='まちがえて録った？ 今の録音を取り消す';
+  b.onclick=()=>{if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='本当に取り消す（文字起こし・AIの付箋・音声が消えます）';setTimeout(()=>{if(b.isConnected){b.dataset.sure='';b.textContent='まちがえて録った？ 今の録音を取り消す';}},5000);return;}
+    b.remove();discardRec(cid);};st.appendChild(b);}
+async function discardRec(cid){status('取り消しています…');await rec.queue;await flush();
+  const j=await api('/boards/'+B.id+'/discard',{method:'POST',body:{cid}});if(!j.ok){status(j.error||'取り消せませんでした',true);return;}
+  B.ver=-1;dirty.clear();gone.clear();await poll();status(`取り消しました（文字起こし${j.utts}件・AIの付箋${j.cards}枚を消しました）`);loadRecList();}
+async function loadRecList(){if(!B||RO)return;const j=await api('/boards/'+B.id+'/recordings');const L=$('recList');L.innerHTML='';
+  if(!j.ok||!j.recordings.length){L.innerHTML='<span style="color:var(--sub);font-size:12px">まだ録音はありません</span>';return;}
+  j.recordings.forEach(r=>{const d=document.createElement('div');const t=document.createElement('span');
+    t.textContent=`${r.at}〜 ${r.from!=null?fmt(r.from)+'–'+fmt(r.to):''}（${r.who}・発言${r.utts}・付箋${r.cards}${r.audio?'・音声あり':''}）`;d.appendChild(t);
+    if(r.can_delete){const b=document.createElement('button');b.type='button';b.textContent='取り消す';
+      b.onclick=()=>{if(rec.on&&rec.consentId===r.cid){status('録音中の分は、止めてから取り消してください',true);return;}
+        if(b.dataset.sure!=='1'){b.dataset.sure='1';b.textContent='本当に消す';setTimeout(()=>{b.dataset.sure='';b.textContent='取り消す';},4000);return;}discardRec(r.cid);};d.appendChild(b);}
+    L.appendChild(d);});}
+$('recBox').addEventListener('toggle',()=>{if($('recBox').open)loadRecList();});
 function askFb(){const st=document.getElementById('status').parentElement;if(st.querySelector('.askfb'))return;const b=document.createElement('button');b.type='button';b.className='askfb';
   b.textContent='使ってみてどうだった？ 感想を送る';b.onclick=()=>{b.remove();openFb();};st.appendChild(b);}
 function recInfo(){const s=rec.on?Math.floor((Date.now()-rec.started)/1000):0;
-  $('recInfo').innerHTML='';if(rec.on){const d=document.createElement('span');d.className='dot';$('recInfo').append(d,document.createTextNode(fmt(s)));}
+  $('recInfo').innerHTML='';if(rec.on){const d=document.createElement('span');d.className='dot';$('recInfo').append(d,document.createTextNode(fmt(s)+(rec.limitMin?' / '+rec.limitMin+':00':'')));
+    const m=document.createElement('span');m.className='meter';m.title='声の大きさ';const i=document.createElement('i');i.id='recBar';i.style.width=(rec.lastW||0)+'%';m.appendChild(i);$('recInfo').append(m);}
   if(rec.pending)$('recInfo').append(document.createTextNode((rec.on?' ・ ':'')+'AIが考え中…'));}
 async function upload(blob,dur,startedMs,blob2){
   const bid=B&&B.id;if(!bid)return;
@@ -714,8 +751,19 @@ async function upload(blob,dur,startedMs,blob2){
   if(!j.ok){status(j.error||'文字起こしに失敗しました',true);if(j.limit||j.need_consent)stopRec(true);return;}
   B.utts.push(...(j.utts||[]));if(j.rec_sec)B.rec=j.rec_sec;
   (j.cards||[]).forEach(placeAI);render();if(j.cards&&j.cards.length)save();
-  status((j.cards&&j.cards.length?`付箋が${j.cards.length}枚増えました`:'この1分は付箋なし')+(j.usage?`（今日の残り録音 ${j.usage.left_min}分）`:'')+(rec.on?'':' ・ 録音は止まっています'));
+  status((j.cards&&j.cards.length?`付箋が${j.cards.length}枚増えました`:'この1分は付箋なし')+(j.usage?`（今日の残り録音 ${j.usage.left_min}分）`:'')+(rec.on?'':' ・ '+(rec.autoNote||'録音は止まっています')));
 }
+// ---- 声が入っているかの確認（声の大きさのバー）----
+function levelOf(stream){try{const ac=new (window.AudioContext||window.webkitAudioContext)();const an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(stream).connect(an);
+  const buf=new Uint8Array(an.fftSize);return {get(){an.getByteTimeDomainData(buf);let s=0;for(const v of buf){const x=(v-128)/128;s+=x*x;}return Math.sqrt(s/buf.length);},close(){try{ac.close();}catch(e){}}};}catch(e){return null;}}
+let micTest=null;
+async function stopMicTest(){if(!micTest)return;clearInterval(micTest.timer);micTest.lv&&micTest.lv.close();micTest.stream.getTracks().forEach(t=>t.stop());micTest=null;$('micTestBar').style.width='0';$('micTest').textContent='マイクを試す';}
+$('micTest').onclick=async()=>{if(micTest){stopMicTest();return;}
+  try{const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});const lv=levelOf(st);let peak=0;
+    micTest={stream:st,lv,timer:setInterval(()=>{const v=lv?lv.get():0;peak=Math.max(peak,v);$('micTestBar').style.width=Math.min(100,v*400)+'%';
+      $('micTestMsg').textContent=peak>0.03?'声が入っています':'話しかけてみてください（バーが動かなければ、マイクの設定を確かめてね）';},120)};
+    $('micTest').textContent='テストを止める';setTimeout(stopMicTest,15000);}
+  catch(e){$('micTestMsg').textContent='マイクを使う許可がありません。アドレスバーの鍵マークから「許可」にしてください';}};
 function openRecModal(){['rcTold','rcAgreed','rcAdult','rcAudio'].forEach(i=>$(i).checked=false);$('rcAudio').disabled=!B.research;$('rcAudio').parentElement.style.opacity=B.research?1:.5;$('rcN').value='';$('rcMsg').textContent='';$('recConsent').hidden=true;$('recModal').hidden=false;$('rcTold').focus();}
 $('showConsent').onclick=()=>{const b=$('recConsent');if(b.hidden)fillConsent(b);b.hidden=!b.hidden;};
 $('rcCancel').onclick=()=>$('recModal').hidden=true;
@@ -731,7 +779,8 @@ $('rcStart').onclick=async()=>{const n=parseInt($('rcN').value.replace(/[０-９
       ds.getAudioTracks()[0].addEventListener('ended',()=>{if(rec.on){rec.remote=null;status('画面の共有が止まったので、ここからはマイクの声だけを録っています',true);}});}
     catch(e){$('rcMsg').textContent='画面の共有が選ばれませんでした。オンラインの相手の声を録るには、共有する画面を選んで「音声も共有」をオンにしてください';return;}}
   $('rcStart').disabled=true;const j=await api('/boards/'+B.id+'/record_consent',{method:'POST',body:{told:true,agreed:true,adult:true,n_people:n,audio:$('rcAudio').checked}});$('rcStart').disabled=false;
-  if(!j.ok){$('rcMsg').textContent=j.error;if(rec.remote){rec.remote.getTracks().forEach(t=>t.stop());rec.remote=null;}return;}rec.consentId=j.consent_id;rec.audio=!!j.audio;$('recModal').hidden=true;startRec();};
+  if(!j.ok){$('rcMsg').textContent=j.error;if(rec.remote){rec.remote.getTracks().forEach(t=>t.stop());rec.remote=null;}return;}rec.consentId=j.consent_id;rec.audio=!!j.audio;rec.limitMin=+$('rcLen').value;stopMicTest();$('recModal').hidden=true;startRec();};
+$('rcCancel').addEventListener('click',stopMicTest);
 $('recBtn').onclick=()=>RP?null:(rec.on?stopRec():openRecModal());
 window.addEventListener('beforeunload',e=>{if(rec.on||dirty.size||gone.size){flush();e.preventDefault();e.returnValue='';}});
 
