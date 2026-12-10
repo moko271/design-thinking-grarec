@@ -947,6 +947,19 @@ PLACE = """
 - "rel"：parent とのつなぎ方。"下"＝同じ問いへの答えとして、その下に積む／"右"＝話の流れで右に並べる／"矢印"＝理由・結果・次の段階として矢印でつなぐ
 - "id"：この区間で出す付箋の仮の番号（"n1" "n2" …）"""
 
+# 検証版だけで使う追加ルール（2026-12-10）。12/9 のメンタリングで、もこが「自分でも書く」を選んで並べ直したときの
+# 書き直し方（対象を足す・確からしさを残す・次の一歩につなぐ・まとめる・枠に入らないものは書かない）から作った。
+# 例は、評価に使う 12/9 の話し合いとは別の、つくった例にしてある（同じ回の付箋を例にすると、答えが混ざるため）
+SYS_LAB = """
+
+## 付箋の書き方（検証版で足したルール。上の「書き方」と重なるときは、こちらを優先）
+- 付箋だけを見て何についての話か分かるように、対象を入れる。例：「週1回くらい開催」ではなく「勉強会は週1回くらい開催」。そのために 30字まで使ってよい
+- 話している人が「〜かも」「〜じゃないかな」と、まだ確かめきれていないことは、「仮説：」を付けるか「〜かも」で終えて、決まったことと区別する。例：「仮説：SNSで告知すると参加者が増えるかも」
+- 「〜もあり」「〜したい」のあとに、話し合いの中で次の一歩（調べる・聞いてみる・検討する など）が出たら、「→」でつないで1枚にする。例：「助成金もあり→条件を調べる」。話し合いで出ていない次の一歩はつくらない
+- 同じことについての話が続けて出たら、分けずに1枚にまとめる。例：「参加者の声を集める」「主催者の声も集める」→「イベント後の参加者・主催者の声を集める」
+- 進行役（聞き手）が出した提案や意見は、相手がそれを受け入れたときだけ「〜も考えてみる」の形で書く
+- 次のものは書かない：話し合いのまとめ（今の状況／困りごと／これからやること／次に会うまでにやること／強み など）のどこにも入らない一般論や考え方の一言（例：「人とのつながりが大事」）、感想（例：「話せてよかった」）、中身のない作業（例：「準備を考える」）"""
+
 REL = {"下": "below", "右": "right", "矢印": "arrow"}
 
 
@@ -999,7 +1012,7 @@ def _transcribe(path, t0, started=None, who="話者"):
     return utts
 
 
-def _make_cards(title, agenda, ai, state, utts, new, t0, t1):
+def _make_cards(title, agenda, ai, state, utts, new, t0, t1, lab=False):
     cards = ai["cards"]
     objs = (state or {}).get("objs", {})
     human = [o for o in objs.values() if o.get("type") == "sticky" and not o.get("ai") and not o.get("header") and o.get("text")]
@@ -1007,7 +1020,7 @@ def _make_cards(title, agenda, ai, state, utts, new, t0, t1):
     board += ("\n" if board and human else "") + "\n".join(f"・（人が書いた付箋）{o['text']}" for o in human[-30:])
     ctx = [u for u in utts if t0 - 240 < u["t"] <= t0]
     fmt = lambda us: "\n".join(f"[{_mmss(u['t'])}] " + (f"{u['who']}：" if u.get("who") not in (None, "話者") else "") + u["text"] for u in us)
-    sysmsg = SYS + PLACE + (_agenda_text(agenda) if agenda else "")
+    sysmsg = SYS + (SYS_LAB if lab else "") + PLACE + (_agenda_text(agenda) if agenda else "")
     user = (f"## 今日のテーマ\n{title}\n\n## ボード（ここまでの付箋）\n{board or '（まだありません）'}\n\n"
             f"## 直前の会話\n{fmt(ctx) or '（なし）'}\n\n## 今受け取った区間（{_mmss(t0)}〜{_mmss(t1)}）\n{fmt(new)}\n\n"
             "この区間で、今書く付箋を JSON で。")
@@ -1115,7 +1128,8 @@ def chunk(uid, bid):
                 new.sort(key=lambda u: u["t"])
             else:
                 new = _transcribe(path, t0, started)
-            if request.form.get("lab") == "1" and _is_lab(uid):   # 検証版：発言に種類（DA）を付ける
+            lab = request.form.get("lab") == "1" and _is_lab(uid)
+            if lab:   # 検証版：発言に種類（DA）を付ける
                 _classify_da(new, json.loads(b["utts"] or "[]"))
             saved = None
             try:   # 全員が「音声も保存してよい」と言った録音だけ残す
@@ -1147,7 +1161,7 @@ def chunk(uid, bid):
             added, model = ([], None)
             if new:
                 added, model = _make_cards(b["title"], json.loads(b["agenda"] or "[]"), ai,
-                                           json.loads(b["state"] or "{}"), utts, new, t0, t0 + dur)
+                                           json.loads(b["state"] or "{}"), utts, new, t0, t0 + dur, lab=lab)
             for u in new:   # どの録音（録音前の確認）から出た発言・付箋かを残す（まちがえて録った分をあとで消せるように）
                 u["cid"] = cons
             for x in added:
