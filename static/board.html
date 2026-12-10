@@ -418,7 +418,7 @@ async function openBoard(id){
   S=Object.assign({objs:{},links:[],tray:[],bands:[]},j.state||{});
   $('title').value=B.title;$('shareBtn').hidden=!B.owner;B.research=j.research_ok;renderResearch();rec.consentId=null;
   if(!RO&&B.agenda.length&&!S.bands.length){B.agenda.forEach(n=>bandOf(n));save();}
-  render();fit();status(B.utts.length?'':'「録音を始める」を押すと、AIが付箋を書きはじめます');
+  render();fit();status(S.copy?`「${S.copy.from_title||'元のボード'}」から選んだ付箋です。自由に並べかえてください。「振り返り」では、並べた場所のまま、話し合いで出てきた順に付箋が出てきます`:(B.utts.length?'':'「録音を始める」を押すと、AIが付箋を書きはじめます'));
   clearInterval(pollTimer);pollTimer=setInterval(poll,3000);
 }
 function renderResearch(){const r=$('researchRow');r.innerHTML='';if(RO){r.textContent='研究データとして使う：はい';return;}
@@ -646,8 +646,13 @@ $('copyShare').onclick=async()=>{try{await navigator.clipboard.writeText($('shar
 
 // ---------- 振り返り：操作の記録から、その時点のボードを組み立て直す ----------
 let RP=null;   // {evs, T, live, timer}
-const LABEL={agenda:'アジェンダを直した',ai_place:'AIが付箋を置いた',band_add:'新しい話題の帯',adopt:'AIの付箋を採用',reject:'AIの付箋を却下',restore:'却下した付箋を戻した',add:'付箋を足した',
+const LABEL={appear:'話し合いで出てきた付箋',agenda:'アジェンダを直した',ai_place:'AIが付箋を置いた',band_add:'新しい話題の帯',adopt:'AIの付箋を採用',reject:'AIの付箋を却下',restore:'却下した付箋を戻した',add:'付箋を足した',
   edit:'文字を書き換えた',move:'付箋を動かした',color:'色を変えた',delete:'付箋を消した',link:'矢印をつないだ',title:'ボードの名前を変えた',rec_start:'録音を始めた',rec_stop:'録音を止めた'};
+// 選んで作ったボード（S.copy.replay==='final'）は、並べた場所のまま、話し合いで出てきた順（ms0）に付箋を出す
+function buildFinal(T){const L=RP.live,st={objs:{},links:[],tray:[],bands:[]};let last=null;
+  Object.values(L.objs).forEach(o=>{if(o.ms0&&o.ms0>T)return;st.objs[o.id]=Object.assign({},o);
+    if(o.ms0&&(!last||o.ms0>=last.ms))last={type:'appear',obj:o.id,ms:o.ms0,after:o,rec_t:secOf(o.time)};});
+  st.links=(L.links||[]).filter(l=>st.objs[l.from]&&st.objs[l.to]);return {st,last};}
 function buildAt(T){const st={objs:{},links:[],tray:[],bands:[]};let last=null;
   for(const e of RP.evs){if(e.ms>T)break;const a=e.after||{},id=e.obj;
     if(e.type==='band_add'){st.bands.push({name:a.band||a.text});st.objs[id]=Object.assign({id},a);}
@@ -660,7 +665,7 @@ function buildAt(T){const st={objs:{},links:[],tray:[],bands:[]};let last=null;
     if(e.type!=='ai_card')last=e;}
   return {st,last};}
 const clock=ms=>{const d=new Date(ms);return d.toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'})+' '+d.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit',second:'2-digit'});};
-function showAt(T){RP.T=T;const {st,last}=buildAt(T);S=st;relayout(S);render();
+function showAt(T){RP.T=T;const {st,last}=RP.final?buildFinal(T):buildAt(T);S=st;relayout(S);render();
   world.querySelectorAll('.obj.last').forEach(e=>e.classList.remove('last'));
   if(last&&last.obj){const el=world.querySelector(`[data-id="${CSS.escape(last.obj)}"]`);if(el)el.classList.add('last');}
   const rt=last&&last.rec_t!=null?` ・ 録音 ${fmt(last.rec_t)}`:'';$('rpClock').textContent=clock(T)+rt;
@@ -671,7 +676,8 @@ function showAt(T){RP.T=T;const {st,last}=buildAt(T);S=st;relayout(S);render();
 async function startReplay(){if(rec.on){status('録音中は振り返りできません。録音を止めてからどうぞ',true);return;}
   await flush();const j=await api('/boards/'+B.id+'/events');if(!j.ok){status(j.error||'記録を読めませんでした',true);return;}
   const evs=j.events.filter(e=>e.ms);if(!evs.length){status('まだ操作の記録がありません（この機能を入れる前のボードには記録がありません）',true);return;}
-  RP={evs,live:S,T:0,timer:null};const t0=Math.min(evs[0].ms,...B.utts.filter(u=>u.ms).map(u=>u.ms)),t1=evs[evs.length-1].ms;
+  RP={evs,live:S,T:0,timer:null,final:!!(S.copy&&S.copy.replay==='final')};const ums=B.utts.filter(u=>u.ms).map(u=>u.ms),m0=Object.values(S.objs).map(o=>o.ms0).filter(Boolean);
+  const t0=RP.final?Math.min(...m0,...ums):Math.min(evs[0].ms,...ums),t1=RP.final?Math.max(...m0,...ums):evs[evs.length-1].ms;
   const sl=$('rpSlider');sl.min=t0-1000;sl.max=t1+1000;sl.step=1000;sl.value=sl.max;
   RP.talkWas=!$('talk').hidden;if(!RP.talkWas)setTalk(true);store.set('talkOpen',RP.talkWas?'1':'0');
   $('boardView').classList.add('replaying');$('replayBar').hidden=false;$('replayBtn').classList.add('on');selSet.clear();showAt(+sl.value);fit();}
