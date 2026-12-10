@@ -794,6 +794,88 @@ def save_board(uid, bid):
     return jsonify(ok=True, ver=ver)
 
 
+def _norm_text(t):
+    return re.sub(r"[\s　]+", "", str(t or "")).strip()
+
+
+@bp.route("/board/api/boards/<bid>/pick_copy", methods=["POST"])
+@login_required
+def pick_copy(uid, bid):
+    """選んだ付箋だけで新しいボードを作る（検証版）。
+    分類の表からコピーした行（付箋の文、あれば時刻も）を受け取り、元のボードの付箋と突き合わせる。
+    元のボードは変えない。新しいボードには、付箋が元のボードで出てきた時刻を残し、振り返りで「私の配置のまま、出てきた順」に見られるようにする。"""
+    d = request.get_json(silent=True) or {}
+    raw = str(d.get("lines") or "")[:200000]
+    dry = d.get("dry_run") is True
+    with _db() as c:
+        b, owner = _can(c, bid, uid)
+        if not b or not owner:
+            return jsonify(ok=False, error="ボードの持ち主だけが使えます"), 403
+        st = json.loads(b["state"] or "{}")
+        objs = st.get("objs") or {}
+        first_ms = {}
+        for r in c.execute("SELECT obj, client_ms FROM events WHERE board=? AND type IN ('ai_place','add','band_add') "
+                           "ORDER BY client_ms, id", (bid,)):
+            first_ms.setdefault(r["obj"], r["client_ms"])
+    cands = [o for o in objs.values() if isinstance(o, dict) and o.get("type") == "sticky" and _norm_text(o.get("text"))]
+    by_text = {}
+    for o in cands:
+        by_text.setdefault(_norm_text(o["text"]), []).append(o)
+    picked, used, missing = [], set(), []
+    for line in raw.splitlines():
+        cells = [x.strip() for x in line.split("\t")]
+        if not any(cells):
+            continue
+        tm = next((x for x in cells if re.fullmatch(r"\d{1,3}:\d{2}", x)), None)
+        hit = None
+        for x in cells:
+            for o in by_text.get(_norm_text(x), []):
+                if o["id"] in used:
+                    continue
+                if hit is None or (tm and o.get("time") == tm and hit.get("time") != tm):
+                    hit = o
+        if hit:
+            used.add(hit["id"])
+            picked.append(hit)
+        elif not any(x in ("AIの付箋", "No.", "分類") for x in cells):
+            missing.append(line[:80])
+    sec = lambda o: (lambda m: int(m.group(1)) * 60 + int(m.group(2)) if m else 10 ** 9)(re.fullmatch(r"(\d+):(\d{2})", str(o.get("time") or "")))
+    picked.sort(key=lambda o: (first_ms.get(o["id"]) or 0, sec(o)))
+    if dry or not picked:
+        return jsonify(ok=bool(picked), n=len(picked), missing=missing[:50],
+                       error=None if picked else "表の行と同じ文の付箋が見つかりませんでした")
+    # 新しいボード：付箋は左上から出てきた順に並べる（持ち主があとで自由に動かす）
+    COLS, CWp, CHp, X0, Y0p = 8, 152, 142, 40, 60
+    new_objs, ids = {}, set()
+    for i, o in enumerate(picked):
+        n = {k: o[k] for k in ("id", "text", "time", "kind", "q") if k in o}
+        n.update(type="sticky", ai=True, status="adopted", color="pink" if o.get("header") else (o.get("color") or "yellow"),
+                 moved=True, x=X0 + (i % COLS) * CWp, y=Y0p + (i // COLS) * CHp, ms0=first_ms.get(o["id"]), src=o["id"])
+        new_objs[n["id"]] = n
+        ids.add(n["id"])
+    links = [l for l in (st.get("links") or []) if isinstance(l, dict) and l.get("from") in ids and l.get("to") in ids]
+    title = str(d.get("title") or "").strip()[:60] or ((b["title"] or "ボード")[:48] + "（私の配置）")
+    nst = {"objs": new_objs, "links": links, "tray": [], "bands": [],
+           "copy": {"from": bid, "from_title": b["title"], "replay": "final"}}
+    nid = secrets.token_urlsafe(9)
+    now = time.time()
+    with _db() as c:
+        c.execute("INSERT INTO boards(id, owner, title, agenda, state, ver, ai, utts, rec_sec, join_token, created, updated, research_ok) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (nid, uid, title, "[]", json.dumps(nst, ensure_ascii=False), 1, json.dumps({"cards": [], "topic": None}),
+                   b["utts"] or "[]", b["rec_sec"] or 0, secrets.token_urlsafe(12), _now(), _now(), b["research_ok"]))
+        for o in new_objs.values():   # 元のボードで出てきた時刻のまま記録する（振り返りの順番のため）
+            ms = o.get("ms0") or now * 1000
+            c.execute("INSERT INTO events(board, user, type, obj, before, after, rec_t, client_ms, at, at_ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (nid, uid, "ai_place", o["id"], None, _small(o), None, ms, _now(), now))
+        for l in links:
+            ms = max(new_objs[l["from"]].get("ms0") or 0, new_objs[l["to"]].get("ms0") or 0) or now * 1000
+            c.execute("INSERT INTO events(board, user, type, obj, before, after, rec_t, client_ms, at, at_ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (nid, uid, "link", "", None, _small(l), None, ms, _now(), now))
+        _record_consent(c, "pick_copy", uid, board=nid, detail={"from": bid, "n": len(picked)})
+    return jsonify(ok=True, id=nid, n=len(picked), missing=missing[:50])
+
+
 @bp.route("/board/api/boards/<bid>", methods=["DELETE"])
 @login_required
 def delete_board(uid, bid):
@@ -1126,7 +1208,7 @@ def export():
         return ("Authentication required", 401, {"WWW-Authenticate": 'Basic realm="GraRec Board Export"'})
     with _db() as c:
         boards = c.execute("SELECT * FROM boards WHERE research_ok=1 AND id IN "
-                           "(SELECT board FROM consents WHERE kind='record')").fetchall()
+                           "(SELECT board FROM consents WHERE kind IN ('record','pick_copy'))").fetchall()
         out = []
         for b in boards:
             cons = [dict(r) for r in c.execute("SELECT kind, user, ver, at, n_people FROM consents WHERE board=? ORDER BY id", (b["id"],))]
